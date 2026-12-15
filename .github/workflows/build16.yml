@@ -1,0 +1,116 @@
+name: Build Frida 16 Hardened Gadget
+
+# 与 build.yml（phantom 17.x 全量重命名）并行的最小路线：
+# 只为 16.7.19 做"二进制做不到"的行为层硬化，字符串长尾交给 scrub_gadget.py。
+on:
+  workflow_dispatch:
+    inputs:
+      frida_version:
+        description: Frida version (16.x)
+        required: true
+        default: "16.7.19"
+      arch:
+        description: Comma-separated architectures
+        required: true
+        default: "android-arm64,android-arm"
+      port:
+        description: Default listening port baked into the binary
+        required: true
+        default: "52000"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      FRIDA_VERSION: ${{ inputs.frida_version }}
+      ARCHITECTURES: ${{ inputs.arch }}
+      CUSTOM_PORT: ${{ inputs.port }}
+
+    steps:
+      - name: Check out builder
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential curl git unzip
+
+      - name: Restore NDK r25b
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: build/android-ndk-r25b
+          key: android-ndk-r25b-linux
+
+      - name: Download NDK r25b
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p build
+          curl --fail --location --retry 3 --retry-all-errors \
+            --output "$RUNNER_TEMP/ndk.zip" \
+            https://dl.google.com/android/repository/android-ndk-r25b-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d build
+
+      - name: Clone Frida source
+        run: |
+          git clone --depth 1 --branch "$FRIDA_VERSION" \
+            --recurse-submodules --shallow-submodules \
+            https://github.com/frida/frida.git frida
+
+      - name: Apply hardening patches
+        run: python3 scripts/harden16.py frida
+
+      - name: Build gadget
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_ROOT="$PWD/build/android-ndk-r25b"
+          mkdir -p out
+          IFS=',' read -ra ARCHS <<< "$ARCHITECTURES"
+          for arch in "${ARCHS[@]}"; do
+            echo "=== building $arch ==="
+            pushd frida
+            ./configure --host="$arch"
+            make -j"$(nproc)"
+            popd
+            found=0
+            while IFS= read -r so; do
+              cp -v "$so" "out/${arch}-gadget.so"
+              found=1
+            done < <(find frida/build/subprojects/frida-core -type f -name '*.so' -path '*gadget*')
+            if [ "$found" -eq 0 ]; then
+              echo "::error::no gadget .so produced for $arch"
+              find frida/build -name '*.so' | head -20
+              exit 1
+            fi
+            rm -rf frida/build
+          done
+          ls -l out
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: frida16-hardened
+          path: out/*.so
+          if-no-files-found: error
