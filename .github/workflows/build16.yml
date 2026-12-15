@@ -95,13 +95,15 @@ jobs:
             make -j"$(nproc)"
             popd
             found=0
+            # 只取 raw 版并当场 strip：未 strip 是 66/92MB，strip 后 16.6/25.8MB，与官方发布件一致
+            STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
             while IFS= read -r so; do
-              cp -v "$so" "out/${arch}-gadget.so"
+              "$STRIP" --strip-all "$so" -o "out/${arch}-gadget.so"
               found=1
-            done < <(find frida/build/subprojects/frida-core -type f -name '*.so' -path '*gadget*')
+            done < <(find frida/build/subprojects/frida-core/lib/gadget -maxdepth 1 -type f -name 'libfrida-gadget-raw.so')
             if [ "$found" -eq 0 ]; then
-              echo "::error::no gadget .so produced for $arch"
-              find frida/build -name '*.so' | head -20
+              echo "::error::no raw gadget .so produced for $arch"
+              find frida/build/subprojects/frida-core/lib/gadget -name '*.so' | head -20
               exit 1
             fi
             rm -rf frida/build
