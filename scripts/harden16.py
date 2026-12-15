@@ -56,6 +56,48 @@ def patch_exceptor() -> None:
     print(f"[ok] gumexceptor: 移除 {replaced} 处 gum_interceptor_replace")
 
 
+# ---------- 1b. exit-monitor：不再 hook exit/_exit/abort ----------
+def patch_exit_monitor() -> None:
+    p = core / "lib" / "payload" / "exit-monitor.vala"
+    if not p.is_file():
+        hard_failures.append(f"缺少文件 {p}")
+        return
+    lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
+    start = -1
+    for i, line in enumerate(lines):
+        if line.strip() == "construct {":
+            start = i
+            break
+    if start < 0:
+        hard_failures.append("exit-monitor: 找不到 construct 块")
+        return
+
+    depth = 0
+    end = -1
+    for i in range(start, len(lines)):
+        depth += lines[i].count("{") - lines[i].count("}")
+        if depth == 0 and i > start:
+            end = i
+            break
+    if end < 0:
+        hard_failures.append("exit-monitor: construct 块括号不闭合")
+        return
+
+    hooked = sum(lines[i].count("interceptor.attach") for i in range(start, end + 1))
+    if hooked == 0:
+        hard_failures.append("exit-monitor: construct 里没有 interceptor.attach")
+        return
+
+    indent = " " * (len(lines[start]) - len(lines[start].lstrip()))
+    lines[start + 1:end] = [
+        f"{indent}    /* [hardened] 不 hook exit/_exit/abort：\n",
+        f"{indent}     * 避免\"进程退出函数被第三方接管\"这类检测。\n",
+        f"{indent}     * 代价是 agent 收不到进程退出通知（gadget 场景无影响）。 */\n",
+    ]
+    p.write_text("".join(lines), encoding="utf-8")
+    print(f"[ok] exit-monitor: 移除 {hooked} 处 interceptor.attach")
+
+
 # ---------- 2/3. 源码级文本替换 ----------
 TEXT_SUFFIXES = (".c", ".h", ".cc", ".cpp", ".vala", ".ts", ".js", ".m", ".mm")
 
@@ -102,6 +144,7 @@ def patch_text() -> None:
 def main() -> int:
     print(f"[i] frida 源码: {root}\n[i] 目标端口: {port}")
     patch_exceptor()
+    patch_exit_monitor()
     patch_text()
     if hard_failures:
         for f in hard_failures:
