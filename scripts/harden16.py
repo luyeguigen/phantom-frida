@@ -60,9 +60,12 @@ def patch_exceptor() -> None:
 TEXT_SUFFIXES = (".c", ".h", ".cc", ".cpp", ".vala", ".ts", ".js", ".m", ".mm")
 
 REPLACEMENTS = [
-    (b"27042", port.encode()),          # 端口
+    (b"27042", port.encode()),          # 端口（源码常量，二进制里改不了）
     (b"gum-js-loop", b"aux-js-worker"),
-    (b"frida-gadget", b"svc-worker"),
+    # 只改"纯字面量"的线程名；frida-gadget 同时是 meson 目标名和生成头文件名，
+    # 源码级替换会打断 #include，那部分交给二进制等长替换。
+    (b"frida-gadget-tcp-%u", b"svc-worker-tcp-%u"),
+    (b"frida-gadget-unix", b"svc-worker-unix"),
     (b"frida-main-loop", b"svc-main-loop"),
     (b"frida-eternal-agent", b"svc-eternal"),
     (b"pool-spawner", b"work-runner"),
