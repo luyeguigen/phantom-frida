@@ -60,7 +60,8 @@ NDK_URL = f"https://dl.google.com/android/repository/android-ndk-{NDK_VERSION}-l
 NDK_ARCHIVE_SHA1 = "87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b"
 ALL_ARCHS = ["android-arm64", "android-arm", "android-x86_64", "android-x86"]
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+$")
-NAME_PATTERN = re.compile(r"^[a-z][a-z0-9]{2,19}$")
+NAME_PATTERN = re.compile(r"^[a-z][a-z0-9]{1,19}$")
+IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._-]{2,80}$")
 ANDROID_FALLBACK_ROOTS = (
     Path("/usr/local/lib/android/sdk"),
     Path("/usr/local/lib/android"),
@@ -159,9 +160,16 @@ def validate_custom_name(value: str) -> str:
     normalized = value.lower()
     if NAME_PATTERN.fullmatch(normalized) is None:
         raise BuildError(
-            "Custom name must be 3-20 lowercase letters or digits and start with a letter"
+            "Custom name must be 2-20 lowercase letters or digits and start with a letter"
         )
     return normalized
+
+
+def validate_identifier(value: str) -> str:
+    """Validate the replacement gadget identifier."""
+    if IDENTIFIER_PATTERN.fullmatch(value) is None:
+        raise BuildError("Identifier must be 2-80 characters of letters, digits, dot, dash or underscore")
+    return value
 
 
 def validate_port(value: int | None) -> int | None:
@@ -346,18 +354,22 @@ def replace_in_tree(root: Path, old: str, new: str, include_build: bool = False)
 
 
 def validate_ndk(ndk_dir: Path) -> Path:
-    """Require the exact NDK revision used by the supported build."""
+    """Require an NDK revision known to build the supported Frida releases."""
     properties = ndk_dir / "source.properties"
     if not properties.is_file():
         raise BuildError(f"NDK source.properties is missing: {properties}")
-    expected = f"Pkg.Revision = {NDK_REVISION}"
     lines = properties.read_text(encoding="utf-8").splitlines()
-    if expected not in lines:
-        actual = next(
-            (line for line in lines if line.startswith("Pkg.Revision")),
-            "revision not declared",
+    allowed = {
+        NDK_REVISION,
+        # Frida 16.7.19 is verified against NDK r25b, which the 16.x workflow caches.
+        "25.2.9519653",
+    }
+    declared = next((line for line in lines if line.startswith("Pkg.Revision")), "")
+    revision = declared.partition("=")[2].strip()
+    if revision not in allowed:
+        raise BuildError(
+            f"NDK revision mismatch: expected one of {sorted(allowed)}, found {declared or 'revision not declared'}"
         )
-        raise BuildError(f"NDK revision mismatch: expected {NDK_REVISION}, found {actual}")
     return ndk_dir
 
 
@@ -521,7 +533,120 @@ def _require_success(tool: str, result: subprocess.CompletedProcess[str]) -> Non
     raise BuildError(f"{tool} failed with exit code {result.returncode}{suffix}")
 
 
-def rebuild_helper_dex(frida_dir: Path, custom_name: str) -> Path:
+def rebuild_helper_dex_16(frida_dir: Path, custom_name: str) -> Path:
+    """Rebuild and embed the Android helper DEX for Frida 16.7.19."""
+    helper_dir = frida_dir / "subprojects" / "frida-core" / "src" / "droidy" / "helper"
+    old_pkg_dir = helper_dir / "re" / "frida"
+    new_pkg_dir = helper_dir / "re" / custom_name
+    if old_pkg_dir.exists() and new_pkg_dir.exists():
+        raise BuildError(f"Both helper package directories exist: {old_pkg_dir}, {new_pkg_dir}")
+    if old_pkg_dir.exists():
+        old_pkg_dir.rename(new_pkg_dir)
+        log(f"  Renamed droidy helper {old_pkg_dir.name}/ -> {new_pkg_dir.name}/", "OK")
+
+    java_file = new_pkg_dir / "Helper.java"
+    if not java_file.is_file():
+        raise BuildError(f"Required Android helper source is missing: {java_file}")
+    content = java_file.read_text(encoding="utf-8")
+    if f"package re.{custom_name};" not in content:
+        content = content.replace("package re.frida;", f"package re.{custom_name};")
+        if f"package re.{custom_name};" not in content:
+            raise BuildError(f"Could not patch Android helper package in {java_file}")
+        java_file.write_text(content, encoding="utf-8")
+
+    javac_path = require_executable("javac")
+    jar_path = require_executable("jar")
+    android_jar = find_android_jar()
+    d8_command = find_d8_command()
+
+    log(f"  Recompiling 16.x helper DEX (android.jar: {android_jar.name})...", "STEP")
+    with TemporaryDirectory(dir=helper_dir, prefix=".dex-build-") as temporary:
+        build_dir = Path(temporary)
+        java_build = build_dir / "java"
+        dex_build = build_dir / "dex"
+        java_build.mkdir()
+        dex_build.mkdir()
+        javac_result = run(
+            [
+                javac_path,
+                "-cp",
+                f".{os.pathsep}{android_jar}",
+                "-bootclasspath",
+                android_jar,
+                "-source",
+                "1.8",
+                "-target",
+                "1.8",
+                "-Xlint:-options",
+                java_file,
+                "-d",
+                java_build,
+            ],
+            cwd=helper_dir,
+            check=False,
+            capture_output=True,
+        )
+        _require_success("javac", javac_result)
+        class_files = list((java_build / "re" / custom_name).glob("*.class"))
+        if not class_files:
+            raise BuildError(f"javac generated no helper classes under re/{custom_name}")
+        jar_file = build_dir / f"{custom_name}-helper.jar"
+        jar_result = run(
+            [jar_path, "cfe", jar_file, f"re.{custom_name}.Helper", "-C", java_build, "."],
+            cwd=helper_dir,
+            check=False,
+            capture_output=True,
+        )
+        _require_success("jar", jar_result)
+        d8_result = run(
+            [*d8_command, "--lib", android_jar, "--output", dex_build, jar_file],
+            cwd=helper_dir,
+            check=False,
+            capture_output=True,
+        )
+        _require_success("d8", d8_result)
+        new_dex = dex_build / "classes.dex"
+        if not new_dex.is_file():
+            raise BuildError(f"d8 did not generate expected output: {new_dex}")
+
+        dex_bytes = new_dex.read_bytes()
+        host_session = (
+            frida_dir
+            / "subprojects"
+            / "frida-core"
+            / "src"
+            / "droidy"
+            / "droidy-host-session.vala"
+        )
+        host_text = host_session.read_text(encoding="utf-8")
+        host_text = host_text.replace(
+            "/* Compiled from helper/re/frida/Helper.java */",
+            f"/* Compiled from helper/re/{custom_name}/Helper.java */",
+        )
+        array_pattern = re.compile(
+            r"(private const uint8\[\] HELPER_DEX = \{)\n.*?\n(\t\t\};)",
+            re.DOTALL,
+        )
+        match = array_pattern.search(host_text)
+        if match is None:
+            raise BuildError("Could not locate HELPER_DEX array in droidy-host-session.vala")
+        lines = []
+        for index in range(0, len(dex_bytes), 20):
+            chunk = dex_bytes[index : index + 20]
+            rendered = ", ".join(f"0x{byte:02x}" for byte in chunk)
+            lines.append(f"\t\t\t{rendered},")
+        replacement = match.group(1) + "\n" + "\n".join(lines) + "\n" + match.group(2)
+        host_text = host_text[: match.start()] + replacement + host_text[match.end() :]
+        host_session.write_text(host_text, encoding="utf-8")
+        log(
+            f"  Embedded 16.x helper DEX into droidy-host-session.vala "
+            f"({len(dex_bytes)} bytes, package re.{custom_name})",
+            "OK",
+        )
+    return host_session
+
+
+def rebuild_helper_dex(frida_dir: Path, custom_name: str, frida_major: int = 17) -> Path:
     """Rebuild the Android helper DEX with renamed Java package.
 
     The pre-compiled helper.dex in the repo contains 're.frida.Helper'.
@@ -529,6 +654,8 @@ def rebuild_helper_dex(frida_dir: Path, custom_name: str) -> Path:
     1. The DEX string table doesn't contain 'frida' (binary sweep safe)
     2. The class name matches what the renamed Vala code expects
     """
+    if frida_major < 17:
+        return rebuild_helper_dex_16(frida_dir, custom_name)
     helper_dir = frida_dir / "subprojects" / "frida-core" / "src" / "android-helper"
     old_pkg_dir = helper_dir / "re" / "frida"
     new_pkg_dir = helper_dir / "re" / custom_name
@@ -635,9 +762,11 @@ def rebuild_helper_dex(frida_dir: Path, custom_name: str) -> Path:
     return dex_file
 
 
-def apply_required_file_patches(frida_dir: Path, custom_name: str) -> None:
+def apply_required_file_patches(
+    frida_dir: Path, custom_name: str, frida_major: int = 17
+) -> None:
     """Apply source contracts that must match the supported Frida source shape."""
-    for patch in get_required_file_patches(custom_name):
+    for patch in get_required_file_patches(custom_name, frida_major):
         target = frida_dir / patch.relative_path
         if not target.is_file():
             raise BuildError(f"Required patch file is missing: {patch.relative_path}")
@@ -684,18 +813,28 @@ def patch_zymbiote_artifacts(frida_dir: Path, custom_name: str) -> None:
         log(f"  [required] {relative_path}: socket field patched", "OK")
 
 
-def apply_source_patches(frida_dir: Path, custom_name: str):
+def apply_source_patches(frida_dir: Path, custom_name: str, frida_major: int = 17):
     """Apply global recursive string replacements across the source tree."""
     log("=" * 60, "HEADER")
     log("PHASE 1: Global source patches", "STEP")
     log("=" * 60, "HEADER")
 
-    apply_required_file_patches(frida_dir, custom_name)
-    patch_zymbiote_artifacts(frida_dir, custom_name)
+    apply_required_file_patches(frida_dir, custom_name, frida_major)
+    zymbiote_artifacts = (
+        frida_dir / "subprojects/frida-core/src/linux/helpers/artifacts/native"
+    )
+    if zymbiote_artifacts.exists():
+        patch_zymbiote_artifacts(frida_dir, custom_name)
+    else:
+        log(
+            "  [required] zymbiote helper artifacts are absent in this Frida source; "
+            "no zymbiote payload to patch",
+            "INFO",
+        )
 
     cap_name = custom_name[0].upper() + custom_name[1:]
 
-    patches = get_source_patches(custom_name, cap_name)
+    patches = get_source_patches(custom_name, cap_name, frida_major)
     for old, new in patches:
         count = replace_in_tree(frida_dir, old, new)
         if count:
@@ -715,7 +854,7 @@ def apply_source_patches(frida_dir: Path, custom_name: str):
     rename_frida_files(frida_dir, custom_name)
 
     # Rebuild helper DEX with renamed Java package
-    rebuild_helper_dex(frida_dir, custom_name)
+    rebuild_helper_dex(frida_dir, custom_name, frida_major)
 
     log("Global source patches complete", "OK")
 
@@ -731,13 +870,26 @@ def apply_targeted_patches(frida_dir: Path, custom_name: str, frida_major: int):
 
     # --- memfd_create: hide agent name in /proc/pid/fd ---
     memfd_cfg = MEMFD_PATCHES.get(frida_major, MEMFD_PATCHES[17])
-    memfd_file = core_dir / memfd_cfg["file"]
-    if memfd_file.exists():
+    memfd_candidates = [core_dir / memfd_cfg["file"]]
+    if "frida-helper" in memfd_cfg["file"]:
+        memfd_candidates.append(
+            core_dir / memfd_cfg["file"].replace("frida-helper", f"{custom_name}-helper")
+        )
+    memfd_file = next((candidate for candidate in memfd_candidates if candidate.exists()), None)
+    if memfd_file is not None:
         count = replace_in_file(memfd_file, memfd_cfg["old"], memfd_cfg["new"])
         if count:
-            log(f"  memfd_create -> 'jit-code-cache' in {memfd_cfg['file']}", "OK")
+            log(
+                f"  memfd_create -> 'jit-code-cache' in "
+                f"{memfd_file.relative_to(core_dir)}",
+                "OK",
+            )
         else:
-            log(f"  memfd_create: pattern not found in {memfd_cfg['file']}", "WARN")
+            log(
+                f"  memfd_create: pattern not found in "
+                f"{memfd_file.relative_to(core_dir)}",
+                "WARN",
+            )
     else:
         log(f"  memfd file missing: {memfd_cfg['file']}", "WARN")
 
@@ -758,7 +910,9 @@ def apply_targeted_patches(frida_dir: Path, custom_name: str, frida_major: int):
 
     for target_name, target_file in targets.items():
         if target_file.exists():
-            patches = get_targeted_patches(custom_name, cap_name, target_name)
+            patches = get_targeted_patches(
+                custom_name, cap_name, target_name, frida_major
+            )
             applied = 0
             for old, new in patches:
                 applied += replace_in_file(target_file, old, new)
@@ -768,6 +922,237 @@ def apply_targeted_patches(frida_dir: Path, custom_name: str, frida_major: int):
             log(f"  {target_name}: file not found", "WARN")
 
     log("Targeted patches complete", "OK")
+
+
+def apply_frida16_behavior_patches(
+    frida_dir: Path, custom_name: str, gadget_identifier: str
+) -> None:
+    """Apply the custom 16.x gadget behavior requirements on top of the full rename.
+
+    - ControlChannel identifier -> custom gadget_identifier
+    - ControlChannel name -> custom_name (shown by frida-ps)
+    - ListenInteraction.on_load defaults to RESUME
+    - JS log/exception -> logcat domain libperfmon, script loaded OK log
+    - Wait-mode deferred resume (wait for client scripts before resuming)
+    """
+    gadget = frida_dir / "subprojects" / "frida-core" / "lib" / "gadget" / "gadget.vala"
+    if not gadget.is_file():
+        raise BuildError(f"Missing gadget.vala after source patches: {gadget}")
+
+    log("PHASE 2.6: Frida 16 gadget behavior patches", "STEP")
+    renamed_identifier = f'string identifier = "re.{custom_name}.Gadget";'
+    count = replace_in_file(
+        gadget, renamed_identifier, f'string identifier = "{gadget_identifier}";'
+    )
+    if count != 1:
+        raise BuildError(
+            f"Could not patch ControlChannel identifier in gadget.vala (count={count})"
+        )
+    log(f"  gadget identifier -> {gadget_identifier}", "OK")
+
+    count = replace_in_file(gadget, 'string name = "Gadget";', f'string name = "{custom_name}";')
+    if count != 1:
+        raise BuildError(f"Could not patch ControlChannel name in gadget.vala (count={count})")
+    log(f"  gadget process name -> {custom_name}", "OK")
+
+    count = replace_in_file(
+        gadget, "default = LoadBehavior.WAIT;", "default = LoadBehavior.RESUME;"
+    )
+    if count != 1:
+        raise BuildError(f"Could not patch default on_load in gadget.vala (count={count})")
+    log("  ListenInteraction.on_load default WAIT -> RESUME", "OK")
+
+    # --- JS log / exception -> logcat via libperfmon domain ---
+    lines = gadget.read_text(encoding="utf-8").splitlines(keepends=True)
+    start = -1
+    for index, line in enumerate(lines):
+        if "private bool try_handle_log_message (Json.Object message) {" in line:
+            start = index
+            break
+    if start < 0:
+        raise BuildError("gadget.vala: try_handle_log_message not found")
+    depth = 0
+    end = -1
+    for index in range(start, len(lines)):
+        depth += lines[index].count("{") - lines[index].count("}")
+        if depth == 0 and index > start:
+            end = index
+            break
+    if end < 0:
+        raise BuildError("gadget.vala: try_handle_log_message braces unbalanced")
+    indent = "\t\t"
+    new_fn = (
+        f"{indent}private bool try_handle_log_message (Json.Object message) {{\n"
+        f'{indent}\tvar level = message.get_string_member ("level");\n'
+        f'{indent}\tvar payload = message.get_string_member ("payload");\n'
+        f"{indent}\tswitch (level) {{\n"
+        f'{indent}\t\tcase "info":\n'
+        f'{indent}\t\t\tlog_info ("[js] " + payload);\n'
+        f"{indent}\t\t\tbreak;\n\n"
+        f'{indent}\t\tcase "warning":\n'
+        f'{indent}\t\t\tlog_warning ("[js] " + payload);\n'
+        f"{indent}\t\t\tbreak;\n\n"
+        f'{indent}\t\tcase "error":\n'
+        f'{indent}\t\t\tlog_warning ("[js err] " + payload);\n'
+        f"{indent}\t\t\tbreak;\n"
+        f"{indent}\t}}\n"
+        f"{indent}\treturn true;\n"
+        f"{indent}}}\n"
+    )
+    lines[start : end + 1] = [new_fn]
+    out: list[str] = []
+    puts_replaced = False
+    loaded_logged = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped == "stdout.puts (json);":
+            pad = line[: len(line) - len(line.lstrip())]
+            out.append(f'{pad}log_info ("[js] " + json);\n')
+            puts_replaced = True
+            continue
+        if puts_replaced and stripped == "stdout.putc ('\\n');":
+            puts_replaced = False
+            continue
+        out.append(line)
+        if stripped == "yield call_init ();":
+            pad = line[: len(line) - len(line.lstrip())]
+            out.append(
+                f'{pad}log_info ("[js] script loaded OK: %s (%d bytes)".printf '
+                "(path, (int) contents.length));\n"
+            )
+            loaded_logged = True
+    if not loaded_logged:
+        raise BuildError("gadget.vala: yield call_init (); anchor not found")
+    gadget.write_text("".join(out), encoding="utf-8")
+    log("  gadget JS log/exception -> libperfmon; script loaded OK log added", "OK")
+
+    # --- Wait-mode deferred resume ---
+    data = gadget.read_text(encoding="utf-8")
+    anchor = "\t\tprivate void on_script_eternalized (Gum.Script script) {"
+    if anchor not in data:
+        raise BuildError("gadget.vala: on_script_eternalized anchor not found")
+    helper = (
+        "\t\t// [hardened] active remote script check (wait-mode deferred resume)\n"
+        "\t\tpublic bool has_active_remote_scripts () {\n"
+        "\t\t\tforeach (LiveAgentSession session in sessions.values) {\n"
+        "\t\t\t\tif (session.controller != null)\n"
+        "\t\t\t\t\treturn true;\n"
+        "\t\t\t}\n"
+        "\t\t\treturn false;\n"
+        "\t\t}\n\n"
+    )
+    data = data.replace(anchor, helper + anchor, 1)
+
+    field_anchor = "\t\t\tprivate bool resume_on_attach = true;\n"
+    if field_anchor not in data:
+        raise BuildError("gadget.vala: resume_on_attach field not found")
+    fields = (
+        "\t\t\tprivate bool resume_on_attach = true;\n\n"
+        "\t\t\t// [hardened] deferred resume: wait for client scripts before resuming\n"
+        "\t\t\tprivate bool deferred_resume_active = false;\n"
+        "\t\t\tprivate TimeoutSource? deferred_resume_timer = null;\n"
+        "\t\t\tprivate int deferred_resume_elapsed_ms = 0;\n"
+        "\t\t\tprivate bool script_activity_detected = false;\n"
+        "\t\t\tprivate int settle_remaining_ms = -1;\n\n"
+        "\t\t\tprivate const int DEFERRED_RESUME_POLL_MS = 50;\n"
+        "\t\t\tprivate const int DEFERRED_RESUME_DETECT_MAX_MS = 1000;\n"
+        "\t\t\tprivate const int DEFERRED_RESUME_SETTLE_MS = 400;\n"
+        "\t\t\tprivate const int DEFERRED_RESUME_ABSOLUTE_MAX_MS = 5000;\n"
+    )
+    data = data.replace(field_anchor, fields, 1)
+
+    close_anchor = (
+        "\t\t\tpublic async void close (Cancellable? cancellable) throws IOError {\n"
+        "\t\t\t\tdiscard_ping_timer ();\n"
+    )
+    if close_anchor not in data:
+        raise BuildError("gadget.vala: ControlChannel.close anchor not found")
+    data = data.replace(
+        close_anchor,
+        close_anchor
+        + "\t\t\t\t// If the client disconnects during the deferred window, resume now\n"
+        + "\t\t\t\tif (deferred_resume_active)\n"
+        + "\t\t\t\t\tfinish_deferred_resume ();\n"
+        + "\t\t\t\telse\n"
+        + "\t\t\t\t\tcancel_deferred_resume ();\n",
+        1,
+    )
+
+    attach_old = (
+        "\t\t\tpublic async AgentSessionId attach (uint pid, HashTable<string, Variant> options,\n"
+        "\t\t\t\t\tCancellable? cancellable) throws Error, IOError {\n"
+        "\t\t\t\tvalidate_pid (pid);\n\n"
+        "\t\t\t\tif (resume_on_attach)\n"
+        "\t\t\t\t\tFrida.Gadget.resume ();\n\n"
+        "\t\t\t\treturn yield parent.attach (options, this, cancellable);\n"
+        "\t\t\t}\n"
+    )
+    if attach_old not in data:
+        raise BuildError("gadget.vala: ControlChannel.attach anchor not found")
+    attach_new = (
+        "\t\t\tpublic async AgentSessionId attach (uint pid, HashTable<string, Variant> options,\n"
+        "\t\t\t\t\tCancellable? cancellable) throws Error, IOError {\n"
+        "\t\t\t\tvalidate_pid (pid);\n\n"
+        "\t\t\t\tbool should_defer_resume = resume_on_attach && peek_state () == State.CREATED;\n\n"
+        "\t\t\t\tif (resume_on_attach && !should_defer_resume)\n"
+        "\t\t\t\t\tFrida.Gadget.resume ();\n\n"
+        "\t\t\t\tvar session_id = yield parent.attach (options, this, cancellable);\n\n"
+        "\t\t\t\tif (should_defer_resume)\n"
+        "\t\t\t\t\tbegin_deferred_script_resume ();\n\n"
+        "\t\t\t\treturn session_id;\n"
+        "\t\t\t}\n\n"
+        "\t\t\tprivate void begin_deferred_script_resume () {\n"
+        "\t\t\t\tdeferred_resume_active = true;\n"
+        "\t\t\t\tdeferred_resume_elapsed_ms = 0;\n"
+        "\t\t\t\tscript_activity_detected = false;\n"
+        "\t\t\t\tsettle_remaining_ms = -1;\n\n"
+        "\t\t\t\tdeferred_resume_timer = new TimeoutSource (DEFERRED_RESUME_POLL_MS);\n"
+        "\t\t\t\tdeferred_resume_timer.set_callback (() => {\n"
+        "\t\t\t\t\tif (peek_state () == State.STARTED) {\n"
+        "\t\t\t\t\t\tcancel_deferred_resume ();\n"
+        "\t\t\t\t\t\treturn false;\n"
+        "\t\t\t\t\t}\n\n"
+        "\t\t\t\t\tdeferred_resume_elapsed_ms += DEFERRED_RESUME_POLL_MS;\n\n"
+        "\t\t\t\t\tif (!script_activity_detected) {\n"
+        "\t\t\t\t\t\tscript_activity_detected = parent.has_active_remote_scripts ();\n\n"
+        "\t\t\t\t\t\tif (script_activity_detected) {\n"
+        "\t\t\t\t\t\t\tsettle_remaining_ms = DEFERRED_RESUME_SETTLE_MS;\n"
+        "\t\t\t\t\t\t} else if (deferred_resume_elapsed_ms >= DEFERRED_RESUME_DETECT_MAX_MS) {\n"
+        "\t\t\t\t\t\t\tfinish_deferred_resume ();\n"
+        "\t\t\t\t\t\t\treturn false;\n"
+        "\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t}\n\n"
+        "\t\t\t\t\tif (settle_remaining_ms >= 0) {\n"
+        "\t\t\t\t\t\tsettle_remaining_ms -= DEFERRED_RESUME_POLL_MS;\n"
+        "\t\t\t\t\t\tif (settle_remaining_ms < 0) {\n"
+        "\t\t\t\t\t\t\tfinish_deferred_resume ();\n"
+        "\t\t\t\t\t\t\treturn false;\n"
+        "\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t}\n\n"
+        "\t\t\t\t\tif (deferred_resume_elapsed_ms >= DEFERRED_RESUME_ABSOLUTE_MAX_MS) {\n"
+        "\t\t\t\t\t\tfinish_deferred_resume ();\n"
+        "\t\t\t\t\t\treturn false;\n"
+        "\t\t\t\t\t}\n\n"
+        "\t\t\t\t\treturn true;\n"
+        "\t\t\t\t});\n"
+        "\t\t\t\tdeferred_resume_timer.attach (MainContext.get_thread_default ());\n"
+        "\t\t\t}\n\n"
+        "\t\t\tprivate void finish_deferred_resume () {\n"
+        "\t\t\t\tcancel_deferred_resume ();\n"
+        "\t\t\t\tFrida.Gadget.resume ();\n"
+        "\t\t\t}\n\n"
+        "\t\t\tprivate void cancel_deferred_resume () {\n"
+        "\t\t\t\tdeferred_resume_active = false;\n"
+        "\t\t\t\tif (deferred_resume_timer != null) {\n"
+        "\t\t\t\t\tdeferred_resume_timer.destroy ();\n"
+        "\t\t\t\t\tdeferred_resume_timer = null;\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+    )
+    data = data.replace(attach_old, attach_new, 1)
+    gadget.write_text(data, encoding="utf-8")
+    log("  gadget wait-mode deferred resume patched", "OK")
+    log("Frida 16 gadget behavior patches complete", "OK")
 
 
 def apply_strict_wx_patch(frida_dir: Path, custom_name: str) -> None:
@@ -1583,6 +1968,11 @@ def collect_artifacts(
             candidate = base / pattern
             if candidate.is_file():
                 return candidate
+        # Frida 16 output paths vary slightly; fall back to recursive search under build/.
+        for pattern in patterns:
+            for candidate in (frida_dir / "build").rglob(pattern):
+                if candidate.is_file():
+                    return candidate
         # List directory for debugging
         if base.exists():
             log(f"    Looking in {base}:", "INFO")
@@ -1634,10 +2024,14 @@ def collect_artifacts(
     gadget = find_artifact(
         "lib/gadget",
         [
+            f"{custom_name}-gadget.so",
             f"lib{custom_name}-gadget.so",
             f"lib{custom_name}-gadget-modulated.so",
+            f"lib{custom_name}-gadget-raw.so",
             "libfrida-gadget.so",
             "libfrida-gadget-modulated.so",
+            "libfrida-gadget-raw.so",
+            "frida-gadget.so",
         ],
     )
     if gadget is None:
@@ -1649,8 +2043,11 @@ def collect_artifacts(
             f"lib{custom_name}-agent.so",
             f"lib{custom_name}-agent-modulated.so",
             f"lib{custom_name}-agent-raw.so",
+            f"{custom_name}-agent.so",
             "libfrida-agent.so",
             "libfrida-agent-modulated.so",
+            "libfrida-agent-raw.so",
+            "frida-agent.so",
         ],
     )
 
@@ -1671,6 +2068,7 @@ def collect_artifacts(
                 server,
                 f"{custom_name}-server-{version}-android-{arch_short}",
                 stage_dir,
+                strip=True,
             ),
             *save_artifact(
                 gadget,
@@ -1828,7 +2226,12 @@ Transformations and verification boundaries:
         help=f"Comma-separated architectures. Options: {', '.join(ALL_ARCHS)}",
     )
     parser.add_argument(
-        "--name", "-n", default="ajeossida", help="Replacement for supported internal identifiers"
+        "--name", "-n", default="ly", help="Replacement for supported internal identifiers"
+    )
+    parser.add_argument(
+        "--identifier",
+        default="com.android.system.service",
+        help="Replacement gadget ControlChannel identifier (Frida 16.x)",
     )
     parser.add_argument(
         "--port",
@@ -1876,6 +2279,7 @@ Transformations and verification boundaries:
     version = validate_version(args.version)
     frida_major = detect_frida_major(version)
     custom_name = validate_custom_name(args.name)
+    gadget_identifier = validate_identifier(args.identifier)
     archs = parse_architectures(args.arch)
     port = validate_port(args.port)
     validate_build_prerequisites(skip_build=args.skip_build)
@@ -1895,6 +2299,8 @@ Transformations and verification boundaries:
     log("=" * 60, "HEADER")
     log(f"  Version:  Frida {version} (major: {frida_major})", "INFO")
     log(f"  Name:     '{custom_name}'", "INFO")
+    if frida_major < 17:
+        log(f"  Gadget ID:{gadget_identifier}", "INFO")
     log(f"  Archs:    {', '.join(archs)}", "INFO")
     log(f"  Port:     {port or '27042 (default)'}", "INFO")
     log(f"  Extended: {args.extended}", "INFO")
@@ -1922,7 +2328,7 @@ Transformations and verification boundaries:
         log(f"Using existing source at {frida_dir}", "OK")
 
     # Step 3: Source patches
-    apply_source_patches(frida_dir, custom_name)
+    apply_source_patches(frida_dir, custom_name, frida_major)
     apply_targeted_patches(frida_dir, custom_name, frida_major)
     if args.strict_wx:
         apply_strict_wx_patch(frida_dir, custom_name)
@@ -1932,6 +2338,9 @@ Transformations and verification boundaries:
         apply_extended_patches(frida_dir, custom_name, port)
     elif port:
         apply_port_patches(frida_dir, port)
+
+    if frida_major < 17:
+        apply_frida16_behavior_patches(frida_dir, custom_name, gadget_identifier)
 
     # Step 4: Stability fixes
     if args.temp_fixes:
@@ -1956,6 +2365,9 @@ Transformations and verification boundaries:
             log("=" * 60, "HEADER")
 
             # Configure
+            build_dir = frida_dir / "build"
+            if build_dir.exists():
+                shutil.rmtree(build_dir)
             configure_arch(frida_dir, arch, ndk_path)
 
             # First build
