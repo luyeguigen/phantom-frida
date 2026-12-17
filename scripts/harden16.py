@@ -111,7 +111,9 @@ REPLACEMENTS = [
     (b"frida-main-loop", b"svc-main-loop"),
     (b"frida-eternal-agent", b"svc-eternal"),
     (b"pool-spawner", b"work-runner"),
-    (b"frida:rpc", b"svc:rpc"),
+    # 注意：不能改 "frida:rpc" —— 它是 gadget 与 stock frida 客户端之间的 RPC 协议消息类型，
+    # 改了客户端 attach 会报 "unable to communicate with remote frida-server"。
+    # 同样不能改 "re.frida.*"（D-Bus 接口名），scrub_gadget.py 里有保护。
     # 中性化：日志 tag、进程名、gadget worker 线程名（对齐 custom-frida 的 SystemCore 方案）
     (b'-DG_LOG_DOMAIN="Frida"', b'-DG_LOG_DOMAIN="libperfmon"'),
     (b'g_set_prgname ("frida")', b'g_set_prgname ("SystemCore")'),
