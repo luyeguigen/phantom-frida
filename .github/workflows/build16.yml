@@ -1,7 +1,9 @@
-name: Build Frida 16 Hardened Gadget
+name: Build Frida 16 Stealth (phantom pipeline)
 
-# 与 build.yml（phantom 17.x 全量重命名）并行的最小路线：
-# 只为 16.7.19 做"二进制做不到"的行为层硬化，字符串长尾交给 scrub_gadget.py。
+# Frida 16.7.19 全量移植 phantom-frida：
+# 源码级全量重命名 + helper DEX 重建 + RPC tag 混淆 + TARGETED 构建系统改名
+# + 二进制补丁 + FORBIDDEN_BINARY_MARKERS 校验，并保留 ly 默认行为
+# （listen 127.0.0.1:52000 / on_load=resume / 自定义名称与 identifier / libperfmon 日志）。
 on:
   workflow_dispatch:
     inputs:
@@ -18,7 +20,7 @@ on:
         required: true
         default: "52000"
       custom_name:
-        description: Replacement process name shown to frida-ps (e.g. ly)
+        description: Replacement internal name / process name (e.g. ly)
         required: true
         default: "ly"
       custom_identifier:
@@ -29,10 +31,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build16-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       FRIDA_VERSION: ${{ inputs.frida_version }}
       ARCHITECTURES: ${{ inputs.arch }}
@@ -83,64 +89,39 @@ jobs:
             https://dl.google.com/android/repository/android-ndk-r25b-linux.zip
           unzip -q "$RUNNER_TEMP/ndk.zip" -d build
 
-      - name: Clone Frida source
+      - name: Validate NDK installation
         run: |
-          git clone --depth 1 --branch "$FRIDA_VERSION" \
-            --recurse-submodules --shallow-submodules \
-            https://github.com/frida/frida.git frida
+          grep -Fqx 'Pkg.Revision = 25.2.9519653' \
+            build/android-ndk-r25b/source.properties
 
-      - name: Apply hardening patches
-        run: python3 scripts/harden16.py frida
-
-      - name: Build gadget and frida-server
+      - name: Apply patches and build
         run: |
-          set -euo pipefail
-          export ANDROID_NDK_ROOT="$PWD/build/android-ndk-r25b"
-          mkdir -p out
-          IFS=',' read -ra ARCHS <<< "$ARCHITECTURES"
-          for arch in "${ARCHS[@]}"; do
-            echo "=== building $arch ==="
-            pushd frida
-            ./configure --host="$arch"
-            make -j"$(nproc)"
-            popd
-            found=0
-            found_server=0
-            # 只取 raw 版并当场 strip：未 strip 是 66/92MB，strip 后 16.6/25.8MB，与官方发布件一致
-            STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-            while IFS= read -r so; do
-              "$STRIP" --strip-all "$so" -o "out/${arch}-gadget.so"
-              found=1
-            done < <(find frida/build/subprojects/frida-core/lib/gadget -maxdepth 1 -type f -name 'libfrida-gadget-raw.so')
-            if [ "$found" -eq 0 ]; then
-              echo "::error::no raw gadget .so produced for $arch"
-              find frida/build/subprojects/frida-core/lib/gadget -name '*.so' | head -20
-              exit 1
-            fi
-            while IFS= read -r srv; do
-              "$STRIP" --strip-all "$srv" -o "out/${arch}-server"
-              found_server=1
-              break
-            done < <(find frida/build -type f -name 'frida-server' | head -20)
-            if [ "$found_server" -eq 0 ]; then
-              echo "::error::no frida-server binary produced for $arch"
-              find frida/build -type f -name '*server*' | head -40
-              exit 1
-            fi
-            rm -rf frida/build
-          done
-          ls -l out
+          command=(
+            python3 build.py
+            --version "$FRIDA_VERSION"
+            --name "$CUSTOM_NAME"
+            --identifier "$CUSTOM_IDENTIFIER"
+            --arch "$ARCHITECTURES"
+            --port "$CUSTOM_PORT"
+            --ndk-path build/android-ndk-r25b
+            --extended
+            --verify
+          )
+          printf 'Running:'
+          printf ' %q' "${command[@]}"
+          printf '\n'
+          "${command[@]}"
 
-      - name: Upload gadget artifacts
+      - name: Verify release assets
+        run: |
+          python3 -m json.tool output/build-info.json > /dev/null
+          cd output
+          sha256sum --check SHA256SUMS
+
+      - name: Upload verified build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: frida16-hardened
-          path: out/*.so
+          name: phantom-frida16-build
+          path: output/
           if-no-files-found: error
-
-      - name: Upload frida-server artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: frida16-server
-          path: out/*-server
-          if-no-files-found: error
+          retention-days: 30
