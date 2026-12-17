@@ -311,7 +311,17 @@ def patch_deferred_resume() -> None:
     if close_anchor not in data:
         hard_failures.append("gadget.vala: 找不到 ControlChannel.close 锚点")
         return
-    data = data.replace(close_anchor, close_anchor + "\t\t\t\tcancel_deferred_resume ();\n", 1)
+    data = data.replace(
+        close_anchor,
+        close_anchor
+        + "\t\t\t\t// 客户端若在延迟解冻窗口内断开（如 frida -q -l 立即退出），\n"
+        + "\t\t\t\t// 不能让进程永远卡在 wait 状态：直接解冻\n"
+        + "\t\t\t\tif (deferred_resume_active)\n"
+        + "\t\t\t\t\tfinish_deferred_resume ();\n"
+        + "\t\t\t\telse\n"
+        + "\t\t\t\t\tcancel_deferred_resume ();\n",
+        1,
+    )
 
     # 5d. attach() 改为延迟解冻 + 新增辅助方法
     attach_old = (
