@@ -17,6 +17,13 @@ root = pathlib.Path(sys.argv[1]).resolve()
 core = root / "subprojects" / "frida-core"
 gum = root / "subprojects" / "frida-gum"
 port = os.environ.get("CUSTOM_PORT", "").strip() or "52000"
+custom_name = os.environ.get("CUSTOM_NAME", "").strip() or "ly"
+custom_identifier = (
+    os.environ.get("CUSTOM_IDENTIFIER", "").strip() or "com.android.system.service"
+)
+for _label, _value in (("CUSTOM_NAME", custom_name), ("CUSTOM_IDENTIFIER", custom_identifier)):
+    if any(ch in _value for ch in ('"', "\\", "\n", "\r", "\0")):
+        sys.exit(f"[fatal] {_label} 含有非法字符: {_value!r}")
 
 if not core.is_dir() or not gum.is_dir():
     sys.exit(f"[fatal] 不是 frida 源码树: {root}")
@@ -124,8 +131,8 @@ REPLACEMENTS = [
     #   - frida-ps 枚举出来的进程名/identifier 伪装成系统服务
     (b"default = LoadBehavior.WAIT;", b"default = LoadBehavior.RESUME;"),
     (b'string identifier = "re.frida.Gadget";',
-     b'string identifier = "com.android.system.service";'),
-    (b'string name = "Gadget";', b'string name = "ly";'),
+     f'string identifier = "{custom_identifier}";'.encode()),
+    (b'string name = "Gadget";', f'string name = "{custom_name}";'.encode()),
 ]
 
 
@@ -164,7 +171,7 @@ def patch_text() -> None:
     if counts[b'string identifier = "re.frida.Gadget";'] == 0:
         hard_failures.append("ControlChannel identifier 没找到")
     if counts[b'string name = "Gadget";'] == 0:
-        hard_failures.append('ControlChannel name "Gadget" 没找到（无法改成 ly）')
+        hard_failures.append(f'ControlChannel name "Gadget" 没找到（无法改成 {custom_name}）')
 
 
 # ---------- 4. gadget.vala：JS 日志/异常改走 logcat（tag=G_LOG_DOMAIN=libperfmon） ----------
@@ -419,7 +426,10 @@ def patch_deferred_resume() -> None:
 
 
 def main() -> int:
-    print(f"[i] frida 源码: {root}\n[i] 目标端口: {port}")
+    print(
+        f"[i] frida 源码: {root}\n[i] 目标端口: {port}\n"
+        f"[i] 伪装进程名: {custom_name}\n[i] 伪装 identifier: {custom_identifier}"
+    )
     patch_exceptor()
     patch_exit_monitor()
     patch_text()
