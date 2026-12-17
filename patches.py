@@ -176,6 +176,12 @@ def _get_required_file_patches_16(name: str) -> list[RequiredFilePatch]:
             minimum=3,
         ),
         RequiredFilePatch(
+            "subprojects/frida-core/lib/agent/agent.vala",
+            "\tpublic void main (string agent_parameters,",
+            f'\t[CCode (cname = "{name}_agent_main")]\n'
+            "\tpublic void main (string agent_parameters,",
+        ),
+        RequiredFilePatch(
             "subprojects/frida-core/lib/base/p2p.vala",
             '"frida-generate-certificate"',
             f'"{name}-generate-certificate"',
@@ -509,6 +515,9 @@ def get_source_patches(name: str, cap_name: str, frida_major: int = 17) -> list[
                 ("frida-agent.dll", f"{name}-agent.dll"),
                 ("frida-agent.dylib", f"{name}-agent.dylib"),
                 ("frida-agent.so", f"{name}-agent.so"),
+                # Rename Vala-generated agent entrypoint everywhere up front so
+                # every architecture's first build links consistently.
+                ("frida_agent_main", f"{name}_agent_main"),
             ]
         )
     return patches
