@@ -119,6 +119,13 @@ REPLACEMENTS = [
     (b'g_set_prgname ("frida")', b'g_set_prgname ("SystemCore")'),
     (b'g_thread_new ("frida-gadget", run_worker_loop',
      b'g_thread_new ("boot_init", run_worker_loop'),
+    # 对齐用户旧项目 gadget_custom.vala 的默认值/伪装：
+    #   - 默认 on_load 由官方 WAIT 改为 RESUME（否则无 interaction 配置时直接卡死）
+    #   - frida-ps 枚举出来的进程名/identifier 伪装成系统服务
+    (b"default = LoadBehavior.WAIT;", b"default = LoadBehavior.RESUME;"),
+    (b'string identifier = "re.frida.Gadget";',
+     b'string identifier = "com.android.system.service";'),
+    (b'string name = "Gadget";', b'string name = "ly";'),
 ]
 
 
@@ -152,6 +159,12 @@ def patch_text() -> None:
         hard_failures.append('g_set_prgname("frida") 没找到')
     if counts[b'g_thread_new ("frida-gadget", run_worker_loop'] == 0:
         hard_failures.append("gadget-glue 的 frida-gadget 工作线程没找到")
+    if counts[b"default = LoadBehavior.WAIT;"] == 0:
+        hard_failures.append("ListenInteraction 默认 WAIT 没找到（无法改成旧项目默认 RESUME）")
+    if counts[b'string identifier = "re.frida.Gadget";'] == 0:
+        hard_failures.append("ControlChannel identifier 没找到")
+    if counts[b'string name = "Gadget";'] == 0:
+        hard_failures.append('ControlChannel name "Gadget" 没找到（无法改成 ly）')
 
 
 # ---------- 4. gadget.vala：JS 日志/异常改走 logcat（tag=G_LOG_DOMAIN=libperfmon） ----------
