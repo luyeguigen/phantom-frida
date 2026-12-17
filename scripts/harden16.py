@@ -124,7 +124,7 @@ def patch_text() -> None:
     counts = {old: 0 for old, _ in REPLACEMENTS}
     for base in (core, gum):
         for p in base.rglob("*"):
-            if not p.is_file() or p.suffix not in TEXT_SUFFIXES:
+            if not p.is_file() or (p.suffix not in TEXT_SUFFIXES and p.name != "meson.build"):
                 continue
             try:
                 data = p.read_bytes()
