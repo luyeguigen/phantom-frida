@@ -17,6 +17,14 @@ on:
         description: Default listening port baked into the binary
         required: true
         default: "52000"
+      custom_name:
+        description: Replacement process name shown to frida-ps (e.g. ly)
+        required: true
+        default: "ly"
+      custom_identifier:
+        description: Replacement gadget identifier
+        required: true
+        default: "com.android.system.service"
 
 permissions:
   contents: read
@@ -29,6 +37,8 @@ jobs:
       FRIDA_VERSION: ${{ inputs.frida_version }}
       ARCHITECTURES: ${{ inputs.arch }}
       CUSTOM_PORT: ${{ inputs.port }}
+      CUSTOM_NAME: ${{ inputs.custom_name }}
+      CUSTOM_IDENTIFIER: ${{ inputs.custom_identifier }}
 
     steps:
       - name: Check out builder
@@ -82,7 +92,7 @@ jobs:
       - name: Apply hardening patches
         run: python3 scripts/harden16.py frida
 
-      - name: Build gadget
+      - name: Build gadget and frida-server
         run: |
           set -euo pipefail
           export ANDROID_NDK_ROOT="$PWD/build/android-ndk-r25b"
@@ -95,6 +105,7 @@ jobs:
             make -j"$(nproc)"
             popd
             found=0
+            found_server=0
             # 只取 raw 版并当场 strip：未 strip 是 66/92MB，strip 后 16.6/25.8MB，与官方发布件一致
             STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
             while IFS= read -r so; do
@@ -106,13 +117,30 @@ jobs:
               find frida/build/subprojects/frida-core/lib/gadget -name '*.so' | head -20
               exit 1
             fi
+            while IFS= read -r srv; do
+              "$STRIP" --strip-all "$srv" -o "out/${arch}-server"
+              found_server=1
+              break
+            done < <(find frida/build -type f -name 'frida-server' | head -20)
+            if [ "$found_server" -eq 0 ]; then
+              echo "::error::no frida-server binary produced for $arch"
+              find frida/build -type f -name '*server*' | head -40
+              exit 1
+            fi
             rm -rf frida/build
           done
           ls -l out
 
-      - name: Upload artifacts
+      - name: Upload gadget artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: frida16-hardened
           path: out/*.so
+          if-no-files-found: error
+
+      - name: Upload frida-server artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: frida16-server
+          path: out/*-server
           if-no-files-found: error
