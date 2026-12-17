@@ -33,8 +33,228 @@ class RequiredFilePatch:
     minimum: int = 1
 
 
-def get_required_file_patches(name: str) -> list[RequiredFilePatch]:
+def _get_required_file_patches_16(name: str) -> list[RequiredFilePatch]:
+    """Required source contracts for Frida 16.7.19 (adapted anchors)."""
+    cap_name = name[0].upper() + name[1:]
+    rpc_tag_expression = "String.fromCharCode(102, 114, 105, 100, 97, 58, 114, 112, 99)"
+    return [
+        RequiredFilePatch(
+            "subprojects/frida-core/src/linux/frida-helper-types.vala",
+            '"/re/frida/Helper"',
+            f'"/re/{name}/Helper"',
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/base/session.vala",
+            "frida-server",
+            f"{name}-server",
+            minimum=1,
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/src/socket/socket-host-session.vala",
+            "frida-server",
+            f"{name}-server",
+            minimum=4,
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/payload/exit-monitor.vala",
+            (
+                """\t\tconstruct {
+\t\t\tvar interceptor = Gum.Interceptor.obtain ();
+
+\t\t\tunowned Gum.InvocationListener listener = this;
+
+#if WINDOWS
+\t\t\tinterceptor.attach ((void *) """
+                """Gum.Process.find_module_by_name (\"kernel32.dll\")."""
+                """find_export_by_name (\"ExitProcess\"),
+\t\t\t\tlistener);
+#else
+\t\t\tvar libc = Gum.Process.get_libc_module ();
+\t\t\tconst string[] apis = {
+\t\t\t\t\"exit\",
+\t\t\t\t\"_exit\",
+\t\t\t\t\"abort\",
+\t\t\t};
+\t\t\tforeach (var symbol in apis) {
+\t\t\t\tinterceptor.attach ((void *) libc.find_export_by_name (symbol), listener);
+\t\t\t}
+#endif
+\t\t}"""
+            ),
+            """\t\tconstruct {
+\t\t\t// Exit interception intentionally disabled.
+\t\t}""",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-gum/gum/backend-posix/gumexceptor-posix.c",
+            """  gum_interceptor_begin_transaction (interceptor);
+
+  gum_interceptor_replace (interceptor, gum_original_signal,
+      gum_exceptor_backend_replacement_signal, self, NULL);
+  gum_interceptor_replace (interceptor, gum_original_sigaction,
+      gum_exceptor_backend_replacement_sigaction, self, NULL);
+
+  gum_interceptor_end_transaction (interceptor);""",
+            "  (void) interceptor; /* Signal interception intentionally disabled. */",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/base/rpc.vala",
+            '.add_string_value ("frida:rpc")',
+            ".add_string_value (make_rpc_tag ())",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/base/rpc.vala",
+            'json.index_of ("\\"frida:rpc\\"")',
+            'json.index_of ("\\"%s\\"".printf (make_rpc_tag ()))',
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/base/rpc.vala",
+            'type != "frida:rpc"',
+            "type != make_rpc_tag ()",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/base/rpc.vala",
+            "\t\tprivate class PendingResponse {",
+            """\t\tprivate static string make_rpc_tag () {
+\t\t\treturn "%c%c%c%c%c%c%c%c%c".printf (102, 114, 105, 100, 97, 58, 114, 112, 99);
+\t\t}
+
+\t\tprivate class PendingResponse {""",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/src/barebone/script-runtime/message-dispatcher.ts",
+            "export class MessageDispatcher {",
+            f"const rpcTag = {rpc_tag_expression};\n\nexport class MessageDispatcher {{",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/src/barebone/script-runtime/message-dispatcher.ts",
+            '"frida:rpc"',
+            "rpcTag",
+            minimum=3,
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-gum/bindings/gumjs/runtime/message-dispatcher.js",
+            "function MessageDispatcher() {",
+            f"const rpcTag = {rpc_tag_expression};\n\nfunction MessageDispatcher() {{",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-gum/bindings/gumjs/runtime/message-dispatcher.js",
+            "'frida:rpc'",
+            "rpcTag",
+            minimum=4,
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-gum/bindings/gumjs/runtime/worker.js",
+            "class Worker {",
+            f"const rpcTag = {rpc_tag_expression};\n\nclass Worker {{",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-gum/bindings/gumjs/runtime/worker.js",
+            "'frida:rpc'",
+            "rpcTag",
+            minimum=2,
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/gadget/gadget-glue.c",
+            'g_thread_new ("frida-gadget",',
+            f'g_thread_new ("{name}-gadget",',
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/gadget/gadget.vala",
+            '"frida-gadget-tcp-%u"',
+            f'"{name}-gadget-tcp-%u"',
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/gadget/gadget.vala",
+            '"frida-gadget-unix"',
+            f'"{name}-gadget-unix"',
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/agent/agent.vala",
+            '"frida-eternal-agent"',
+            f'"{name}-eternal-agent"',
+            minimum=3,
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/base/p2p.vala",
+            '"frida-generate-certificate"',
+            f'"{name}-generate-certificate"',
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/src/frida-glue.c",
+            '"frida-main-loop"',
+            f'"{name}-main-loop"',
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/src/host-session-service.vala",
+            "Process with pid %u either refused to load frida-agent, ",
+            f"Process with pid %u either refused to load {name}-agent, ",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-gum/bindings/gumjs/guminspectorserver.c",
+            '"Frida/v" FRIDA_VERSION',
+            f'"{cap_name}/v" FRIDA_VERSION',
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/base/socket.vala",
+            '"Frida/',
+            f'"{cap_name}/',
+            minimum=3,
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/payload/portal-client.vala",
+            "frida-gadget",
+            f"{name}-gadget",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/src/droidy/injector.vala",
+            "frida-gadget-",
+            f"{name}-gadget-",
+            minimum=2,
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/src/droidy/droidy-host-session.vala",
+            "frida-gadget.so",
+            f"{name}-gadget.so",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/src/droidy/droidy-host-session.vala",
+            "frida-server",
+            f"{name}-server",
+            minimum=4,
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/src/droidy/droidy-host-session.vala",
+            '"frida", "gadget-android-arm64.so"',
+            f'"{name}", "{name}-gadget-android-arm64.so"',
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/server/server.vala",
+            "frida-server-main-loop",
+            f"{name}-server-main-loop",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/meson.build",
+            """'-DG_LOG_DOMAIN="Frida"'""",
+            """'-DG_LOG_DOMAIN="libperfmon"'""",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-gum/meson.build",
+            """'-DG_LOG_DOMAIN="Frida"'""",
+            """'-DG_LOG_DOMAIN="libperfmon"'""",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-gum/gum/gum.c",
+            'g_set_prgname ("frida");',
+            'g_set_prgname ("SystemCore");',
+        ),
+    ]
+
+
+def get_required_file_patches(name: str, frida_major: int = 17) -> list[RequiredFilePatch]:
     """Return exact Frida source patches required for Android runtime correctness."""
+    if frida_major < 17:
+        return _get_required_file_patches_16(name)
     linux_host_session = "subprojects/frida-core/src/linux/linux-host-session.vala"
     cap_name = name[0].upper() + name[1:]
     rpc_tag_expression = "String.fromCharCode(102, 114, 105, 100, 97, 58, 114, 112, 99)"
@@ -233,12 +453,12 @@ def get_required_file_patches(name: str) -> list[RequiredFilePatch]:
 # ============================================================================
 
 
-def get_source_patches(name: str, cap_name: str) -> list[tuple[str, str]]:
+def get_source_patches(name: str, cap_name: str, frida_major: int = 17) -> list[tuple[str, str]]:
     """
     Global string replacements applied recursively across the Frida source tree.
     Order matters — more specific patterns before general ones to avoid double-patching.
     """
-    return [
+    patches = [
         # --- Agent library name (visible in /proc/pid/maps) ---
         ("libfrida-agent-raw.so", f"lib{name}-agent-raw.so"),
         ("libfrida-agent-modulated", f"lib{name}-agent-modulated"),
@@ -273,6 +493,25 @@ def get_source_patches(name: str, cap_name: str) -> list[tuple[str, str]]:
         # --- [E] Extended: asset directory name ---
         ("/ 'frida'", f"/ '{name}'"),  # root_asset_dir = libdir / 'frida'
     ]
+    if frida_major < 17:
+        patches.extend(
+            [
+                # Frida 16: config.h macro names must be renamed together with meson cdata keys
+                ("FRIDA_HELPER_PATH", f"{name.upper()}_HELPER_PATH"),
+                ("FRIDA_AGENT_PATH", f"{name.upper()}_AGENT_PATH"),
+                # Frida 16: Apple bundle/service identifier
+                ("re.frida.Server", f"re.{name}.Server"),
+                # Frida 16: gadget modulated output filename
+                ("libfrida-gadget-modulated", f"lib{name}-gadget-modulated"),
+                # Frida 16: helper D-Bus socket name used between helper and host session
+                ('"/re/frida/Helper"', f'"/re/{name}/Helper"'),
+                # Frida 16: remaining agent asset names outside Android branch
+                ("frida-agent.dll", f"{name}-agent.dll"),
+                ("frida-agent.dylib", f"{name}-agent.dylib"),
+                ("frida-agent.so", f"{name}-agent.so"),
+            ]
+        )
+    return patches
 
 
 def get_rollback_patches(name: str) -> list[tuple[str, str]]:
@@ -310,14 +549,16 @@ def get_rollback_patches(name: str) -> list[tuple[str, str]]:
 # ============================================================================
 
 
-def get_targeted_patches(name: str, cap_name: str, target: str) -> list[tuple[str, str]]:
+def get_targeted_patches(
+    name: str, cap_name: str, target: str, frida_major: int = 17
+) -> list[tuple[str, str]]:
     """
     Patches for specific build system files.
-    Verified against Frida 17.16.4 meson.build files.
+    Verified against Frida 17.16.4 and Frida 16.7.19 meson.build files.
     """
     if target == "server_meson":
         # subprojects/frida-core/server/meson.build
-        return [
+        patches = [
             ("'frida-server-raw'", f"'{name}-server-raw'"),
             ("'frida-server'", f"'{name}-server'"),
             ('"frida-server"', f'"{name}-server"'),
@@ -325,11 +566,23 @@ def get_targeted_patches(name: str, cap_name: str, target: str) -> list[tuple[st
             # 17.16.4: server_name variable
             ("server_name = 'frida-server'", f"server_name = '{name}-server'"),
         ]
+        if frida_major < 17:
+            # Frida 16.7.19: plist/xcent bundle id and universal target naming
+            patches.extend(
+                [
+                    ("re.frida.Server", f"re.{name}.Server"),
+                    (
+                        "'frida-server-universal'",
+                        f"'{name}-server-universal'",
+                    ),
+                ]
+            )
+        return patches
 
     elif target == "compat_build":
         # subprojects/frida-core/compat/build.py
         # 17.16.4 uses constants: SERVER_TARGET, GADGET_TARGET, and Path references
-        return [
+        patches = [
             ('SERVER_TARGET = "frida-server"', f'SERVER_TARGET = "{name}-server"'),
             ('Path("server") / "frida-server"', f'Path("server") / "{name}-server"'),
             ('GADGET_TARGET = "frida-gadget"', f'GADGET_TARGET = "{name}-gadget"'),
@@ -340,11 +593,59 @@ def get_targeted_patches(name: str, cap_name: str, target: str) -> list[tuple[st
             ('"frida-server-"', f'"{name}-server-"'),
             ('"frida-gadget-"', f'"{name}-gadget-"'),
         ]
+        if frida_major < 17:
+            # Frida 16.7.19 compat/build.py also carries helper/agent target metadata
+            # and f-string cross-arch output names.
+            patches.extend(
+                [
+                    ("HELPER_TARGET = \"frida-helper\"", f'HELPER_TARGET = "{name}-helper"'),
+                    ("AGENT_TARGET = \"frida-agent\"", f'AGENT_TARGET = "{name}-agent"'),
+                    (
+                        'Path("src") / "frida-helper.exe"',
+                        f'Path("src") / "{name}-helper.exe"',
+                    ),
+                    (
+                        'Path("src") / "frida-helper"',
+                        f'Path("src") / "{name}-helper"',
+                    ),
+                    (
+                        'Path("lib") / "agent" / "frida-agent.dll"',
+                        f'Path("lib") / "agent" / "{name}-agent.dll"',
+                    ),
+                    (
+                        'Path("lib") / "agent" / "frida-agent.dylib"',
+                        f'Path("lib") / "agent" / "{name}-agent.dylib"',
+                    ),
+                    (
+                        'Path("lib") / "agent" / "frida-agent.so"',
+                        f'Path("lib") / "agent" / "{name}-agent.so"',
+                    ),
+                    (
+                        'f"frida-helper-{other_arch}"',
+                        f'f"{name}-helper-{{other_arch}}"',
+                    ),
+                    (
+                        'f"frida-agent-{other_arch}.dylib"',
+                        f'f"{name}-agent-{{other_arch}}.dylib"',
+                    ),
+                    (
+                        'f"frida-gadget-{other_arch}.dylib"',
+                        f'f"{name}-gadget-{{other_arch}}.dylib"',
+                    ),
+                    (
+                        'f"frida-server-{other_arch}"',
+                        f'f"{name}-server-{{other_arch}}"',
+                    ),
+                    ('"frida-agent-arm.so"', f'"{name}-agent-arm.so"'),
+                    ('"frida-agent-arm64.so"', f'"{name}-agent-arm64.so"'),
+                ]
+            )
+        return patches
 
     elif target == "core_meson":
         # subprojects/frida-core/meson.build
         # 17.16.4: defines helper_name, agent_name, gadget_name
-        return [
+        patches = [
             ("helper_name = 'frida-helper'", f"helper_name = '{name}-helper'"),
             ("agent_name = 'frida-agent'", f"agent_name = '{name}-agent'"),
             ("gadget_name = 'frida-gadget'", f"gadget_name = '{name}-gadget'"),
@@ -357,19 +658,45 @@ def get_targeted_patches(name: str, cap_name: str, target: str) -> list[tuple[st
             ("frida-gadget-modulated", f"{name}-gadget-modulated"),
             ("libfrida-gadget-modulated", f"lib{name}-gadget-modulated"),
         ]
+        if frida_major < 17:
+            # Frida 16.7.19 keeps gadget_name = 'frida-gadget' + shlib_suffix and
+            # builds assets from frida-core/lib/{agent,gadget}.
+            patches.extend(
+                [
+                    ("default_asset_path_template = get_option('prefix') / get_option('libdir') / 'frida'",
+                     f"default_asset_path_template = get_option('prefix') / get_option('libdir') / '{name}'"),
+                    ("'frida-gadget.so'", f"'{name}-gadget.so'"),
+                    ("'frida-agent.so'", f"'{name}-agent.so'"),
+                    ("'frida-helper'", f"'{name}-helper'"),
+                    ("'frida-agent'", f"'{name}-agent'"),
+                ]
+            )
+        return patches
 
     elif target == "gadget_meson":
         # subprojects/frida-core/lib/gadget/meson.build
-        # Verified exact lines from 17.16.4
+        # Verified exact lines from 17.16.4 / 16.7.19
         # NOTE: do NOT rename vala_header — it's a build-time artifact,
         # and C glue files #include it by the original name
-        return [
+        patches = [
             ("'frida-gadget-raw'", f"'{name}-gadget-raw'"),
             ("'frida-gadget'", f"'{name}-gadget'"),
             ("'frida-gadget-modulated'", f"'{name}-gadget-modulated'"),
             ("'frida-gadget-universal'", f"'{name}-gadget-universal'"),
             ("'FridaGadget.dylib'", f"'{cap_name}Gadget.dylib'"),
         ]
+        if frida_major < 17:
+            patches.extend(
+                [
+                    ("FridaGadget.dylib", f"{cap_name}Gadget.dylib"),
+                    (
+                        "libfrida-gadget-modulated",
+                        f"lib{name}-gadget-modulated",
+                    ),
+                    ("identity = gadget_name", f"identity = gadget_name"),
+                ]
+            )
+        return patches
 
     elif target == "agent_meson":
         # subprojects/frida-core/lib/agent/meson.build
@@ -377,12 +704,20 @@ def get_targeted_patches(name: str, cap_name: str, target: str) -> list[tuple[st
         # NOTE: do NOT rename _frida_agent_main here — it's generated by Vala
         # from the namespace. The post-build phase renames both definition and
         # export together after the first compilation.
-        return [
+        patches = [
             ("'frida-agent-raw'", f"'{name}-agent-raw'"),
             ("'frida-agent'", f"'{name}-agent'"),
             ("'frida-agent-modulated'", f"'{name}-agent-modulated'"),
             ("'frida-agent-universal'", f"'{name}-agent-universal'"),
         ]
+        if frida_major < 17:
+            patches.extend(
+                [
+                    ("'frida-agent.so'", f"'{name}-agent.so'"),
+                    ("libfrida-agent-modulated", f"lib{name}-agent-modulated"),
+                ]
+            )
+        return patches
 
     return []
 
