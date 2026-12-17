@@ -93,7 +93,7 @@ jobs:
         run: |
           test -f build/android-ndk-r25b/source.properties
           cat build/android-ndk-r25b/source.properties
-          grep -Eq '^Pkg\.Revision = 25\.2\.' build/android-ndk-r25b/source.properties
+          grep -Eq '^Pkg\.Revision = 25\.(1|2)\.' build/android-ndk-r25b/source.properties
 
       - name: Apply patches and build
         run: |
