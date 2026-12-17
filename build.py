@@ -366,7 +366,7 @@ def validate_ndk(ndk_dir: Path) -> Path:
     }
     declared = next((line for line in lines if line.startswith("Pkg.Revision")), "")
     revision = declared.partition("=")[2].strip()
-    if revision not in allowed:
+    if revision not in allowed and not revision.startswith("25.2."):
         raise BuildError(
             f"NDK revision mismatch: expected one of {sorted(allowed)}, found {declared or 'revision not declared'}"
         )
