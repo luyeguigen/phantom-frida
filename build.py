@@ -684,7 +684,7 @@ def patch_zymbiote_artifacts(frida_dir: Path, custom_name: str) -> None:
         log(f"  [required] {relative_path}: socket field patched", "OK")
 
 
-def apply_source_patches(frida_dir: Path, custom_name: str):
+def apply_source_patches(frida_dir: Path, custom_name: str, gadget_name: str = ""):
     """Apply global recursive string replacements across the source tree."""
     log("=" * 60, "HEADER")
     log("PHASE 1: Global source patches", "STEP")
@@ -695,7 +695,7 @@ def apply_source_patches(frida_dir: Path, custom_name: str):
 
     cap_name = custom_name[0].upper() + custom_name[1:]
 
-    patches = get_source_patches(custom_name, cap_name)
+    patches = get_source_patches(custom_name, cap_name, gadget_name)
     for old, new in patches:
         count = replace_in_tree(frida_dir, old, new)
         if count:
@@ -1831,6 +1831,11 @@ Transformations and verification boundaries:
         "--name", "-n", default="ajeossida", help="Replacement for supported internal identifiers"
     )
     parser.add_argument(
+        "--gadget-name",
+        default=None,
+        help="Gadget process name as shown by frida-ps (default: same as --name)",
+    )
+    parser.add_argument(
         "--port",
         "-p",
         type=int,
@@ -1876,6 +1881,7 @@ Transformations and verification boundaries:
     version = validate_version(args.version)
     frida_major = detect_frida_major(version)
     custom_name = validate_custom_name(args.name)
+    gadget_name = validate_custom_name(args.gadget_name) if args.gadget_name else custom_name
     archs = parse_architectures(args.arch)
     port = validate_port(args.port)
     validate_build_prerequisites(skip_build=args.skip_build)
@@ -1895,6 +1901,7 @@ Transformations and verification boundaries:
     log("=" * 60, "HEADER")
     log(f"  Version:  Frida {version} (major: {frida_major})", "INFO")
     log(f"  Name:     '{custom_name}'", "INFO")
+    log(f"  Gadget:   '{gadget_name}'", "INFO")
     log(f"  Archs:    {', '.join(archs)}", "INFO")
     log(f"  Port:     {port or '27042 (default)'}", "INFO")
     log(f"  Extended: {args.extended}", "INFO")
@@ -1922,7 +1929,7 @@ Transformations and verification boundaries:
         log(f"Using existing source at {frida_dir}", "OK")
 
     # Step 3: Source patches
-    apply_source_patches(frida_dir, custom_name)
+    apply_source_patches(frida_dir, custom_name, gadget_name)
     apply_targeted_patches(frida_dir, custom_name, frida_major)
     if args.strict_wx:
         apply_strict_wx_patch(frida_dir, custom_name)
