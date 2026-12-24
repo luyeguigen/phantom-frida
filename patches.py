@@ -261,11 +261,12 @@ def get_required_file_patches(name: str) -> list[RequiredFilePatch]:
 # ============================================================================
 
 
-def get_source_patches(name: str, cap_name: str) -> list[tuple[str, str]]:
+def get_source_patches(name: str, cap_name: str, gadget_name: str = "") -> list[tuple[str, str]]:
     """
     Global string replacements applied recursively across the Frida source tree.
     Order matters — more specific patterns before general ones to avoid double-patching.
     """
+    gadget_name = gadget_name or name
     return [
         # --- Agent library name (visible in /proc/pid/maps) ---
         ("libfrida-agent-raw.so", f"lib{name}-agent-raw.so"),
@@ -278,8 +279,9 @@ def get_source_patches(name: str, cap_name: str) -> list[tuple[str, str]]:
         ("re.frida.helper", f"re.{name}.helper"),
         # --- Gadget 进程名与标识（frida-ps 枚举显示的进程名，伪装为系统服务） ---
         # 整行精确匹配，放在 re.frida.Gadget 通配替换之前，避免被误替换
+        # gadget_name 独立于 custom_name：默认跟随 custom_name，可单独指定
         ('string identifier = "re.frida.Gadget";', 'string identifier = "com.android.system.service";'),
-        ('string name = "Gadget";', f'string name = "{name}";'),
+        ('string name = "Gadget";', f'string name = "{gadget_name}";'),
         ("re.frida.Gadget", f"re.{name}.Gadget"),
         ("package re.frida;", f"package re.{name};"),
         # --- D-Bus / service identifier ---
