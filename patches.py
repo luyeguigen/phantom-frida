@@ -276,6 +276,10 @@ def get_source_patches(name: str, cap_name: str) -> list[tuple[str, str]]:
         # Order: most specific first
         ("re.frida.Helper", f"re.{name}.Helper"),
         ("re.frida.helper", f"re.{name}.helper"),
+        # --- Gadget 进程名与标识（frida-ps 枚举显示的进程名，伪装为系统服务） ---
+        # 整行精确匹配，放在 re.frida.Gadget 通配替换之前，避免被误替换
+        ('string identifier = "re.frida.Gadget";', 'string identifier = "com.android.system.service";'),
+        ('string name = "Gadget";', f'string name = "{name}";'),
         ("re.frida.Gadget", f"re.{name}.Gadget"),
         ("package re.frida;", f"package re.{name};"),
         # --- D-Bus / service identifier ---
