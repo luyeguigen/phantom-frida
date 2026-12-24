@@ -60,7 +60,7 @@ NDK_URL = f"https://dl.google.com/android/repository/android-ndk-{NDK_VERSION}-l
 NDK_ARCHIVE_SHA1 = "87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b"
 ALL_ARCHS = ["android-arm64", "android-arm", "android-x86_64", "android-x86"]
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+$")
-NAME_PATTERN = re.compile(r"^[a-z][a-z0-9]{2,19}$")
+NAME_PATTERN = re.compile(r"^[a-z][a-z0-9]{1,19}$")
 ANDROID_FALLBACK_ROOTS = (
     Path("/usr/local/lib/android/sdk"),
     Path("/usr/local/lib/android"),
@@ -159,7 +159,7 @@ def validate_custom_name(value: str) -> str:
     normalized = value.lower()
     if NAME_PATTERN.fullmatch(normalized) is None:
         raise BuildError(
-            "Custom name must be 3-20 lowercase letters or digits and start with a letter"
+            "Custom name must be 2-20 lowercase letters or digits and start with a letter"
         )
     return normalized
 
