@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: ajeossida
+      gadget_name:
+        description: Gadget process name shown by frida-ps; empty follows custom_name
+        required: false
+        type: string
+        default: ""
       arch:
         description: Comma-separated target architectures
         required: false
@@ -22,7 +27,7 @@ on:
         description: Custom port; empty keeps the upstream default
         required: false
         type: string
-        default: ""
+        default: "52000"
       extended:
         description: Apply extended anti-detection patches
         required: false
@@ -50,6 +55,11 @@ on:
         required: true
         type: string
         default: ajeossida
+      gadget_name:
+        description: Gadget process name shown by frida-ps; empty follows custom_name
+        required: false
+        type: string
+        default: ""
       arch:
         description: Target architecture(s)
         required: true
@@ -64,7 +74,7 @@ on:
         description: Custom port; empty keeps the upstream default
         required: false
         type: string
-        default: ""
+        default: "52000"
       extended:
         description: Apply extended anti-detection patches
         required: false
@@ -96,6 +106,7 @@ jobs:
     env:
       ARCHITECTURES: ${{ inputs.arch }}
       CUSTOM_NAME: ${{ inputs.custom_name }}
+      GADGET_NAME: ${{ inputs.gadget_name }}
       CUSTOM_PORT: ${{ inputs.port }}
       EXTENDED_PATCHES: ${{ inputs.extended }}
       FRIDA_VERSION: ${{ inputs.frida_version }}
@@ -166,6 +177,9 @@ jobs:
 
           if [[ -n "$CUSTOM_PORT" ]]; then
             command+=(--port "$CUSTOM_PORT")
+          fi
+          if [[ -n "$GADGET_NAME" ]]; then
+            command+=(--gadget-name "$GADGET_NAME")
           fi
           if [[ "$EXTENDED_PATCHES" == "true" ]]; then
             command+=(--extended)
