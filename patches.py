@@ -225,6 +225,34 @@ def get_required_file_patches(name: str) -> list[RequiredFilePatch]:
             "frida-gadget.so",
             f"{name}-gadget.so",
         ),
+        # Frida 17.16.4 arm32: frida_libc_shim_init() calls gum_init_embedded()
+        # before frida_streams/frida_dirs exist; if init opens a FILE/DIR, the
+        # shim's register helpers dereference NULL GHashTable (SIGSEGV @ 0x24).
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/payload/libc-shim.c",
+            "  G_LOCK (frida_stdio);\n\n  frida_streams = g_hash_table_new (g_direct_hash, g_direct_equal);\n#ifdef HAVE_FRIDA_DIR\n  frida_dirs = g_hash_table_new (g_direct_hash, g_direct_equal);\n#endif\n\n  G_UNLOCK (frida_stdio);",
+            "  G_LOCK (frida_stdio);\n\n  if (frida_streams == NULL)\n    frida_streams = g_hash_table_new (g_direct_hash, g_direct_equal);\n#ifdef HAVE_FRIDA_DIR\n  if (frida_dirs == NULL)\n    frida_dirs = g_hash_table_new (g_direct_hash, g_direct_equal);\n#endif\n\n  G_UNLOCK (frida_stdio);",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/payload/libc-shim.c",
+            "static void\nfrida_stdio_register_stream (FILE * stream)\n{\n  G_LOCK (frida_stdio);\n\n  g_hash_table_add (frida_streams, stream);\n\n  G_UNLOCK (frida_stdio);\n}",
+            "static void\nfrida_stdio_register_stream (FILE * stream)\n{\n  G_LOCK (frida_stdio);\n\n  if (frida_streams == NULL)\n    frida_streams = g_hash_table_new (g_direct_hash, g_direct_equal);\n  g_hash_table_add (frida_streams, stream);\n\n  G_UNLOCK (frida_stdio);\n}",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/payload/libc-shim.c",
+            "  G_LOCK (frida_stdio);\n\n  g_hash_table_remove (frida_streams, stream);\n\n  G_UNLOCK (frida_stdio);",
+            "  G_LOCK (frida_stdio);\n\n  if (frida_streams != NULL)\n    g_hash_table_remove (frida_streams, stream);\n\n  G_UNLOCK (frida_stdio);",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/payload/libc-shim.c",
+            "static void\nfrida_stdio_register_dir (DIR * dirp)\n{\n  G_LOCK (frida_stdio);\n\n  g_hash_table_add (frida_dirs, dirp);\n\n  G_UNLOCK (frida_stdio);\n}",
+            "static void\nfrida_stdio_register_dir (DIR * dirp)\n{\n  G_LOCK (frida_stdio);\n\n  if (frida_dirs == NULL)\n    frida_dirs = g_hash_table_new (g_direct_hash, g_direct_equal);\n  g_hash_table_add (frida_dirs, dirp);\n\n  G_UNLOCK (frida_stdio);\n}",
+        ),
+        RequiredFilePatch(
+            "subprojects/frida-core/lib/payload/libc-shim.c",
+            "  G_LOCK (frida_stdio);\n\n  g_hash_table_remove (frida_dirs, dirp);\n\n  G_UNLOCK (frida_stdio);",
+            "  G_LOCK (frida_stdio);\n\n  if (frida_dirs != NULL)\n    g_hash_table_remove (frida_dirs, dirp);\n\n  G_UNLOCK (frida_stdio);",
+        ),
     ]
 
 
